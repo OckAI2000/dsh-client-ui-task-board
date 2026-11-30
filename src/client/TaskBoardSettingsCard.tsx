@@ -153,6 +153,8 @@ function modelRouteField(field: string): FieldSpec {
 export interface TaskBoardSettings {
   /** Master switch for the plugin. */
   enabled?: boolean
+  /** Register the task_board_* agent tools; default off. */
+  tools?: boolean
   /** Whether the board announces itself in every agent's system prompt. */
   announceToAgent?: boolean
   /** Prevent host idle sleep while sessions run or schedules are armed. */
@@ -197,6 +199,8 @@ export interface TaskBoardSettings {
 export interface TaskBoardSettingsCardState extends CardShell {
   /** Master switch. */
   enabled: CardFieldState
+  /** Agent-tools switch. */
+  tools: CardFieldState
   /** System-prompt announcement flag. */
   announceToAgent: CardFieldState
   /** Idle-system-sleep protection flag. */
@@ -248,6 +252,7 @@ export class TaskBoardSettingsCardController {
   constructor(scope: ConfigForm<TaskBoardSettings>, private readonly dispatch: TaskBoardExtensionDispatch) {
     this.form = new CardForm(scope, [
       booleanField('enabled'),
+      booleanField('tools'),
       booleanField('announceToAgent'),
       booleanField('preventIdleSleep'),
       booleanField('trustForwardedProxy'),
@@ -270,6 +275,7 @@ export class TaskBoardSettingsCardController {
     return {
       ...this.form.shell(),
       enabled: this.form.field('enabled'),
+      tools: this.form.field('tools'),
       announceToAgent: this.form.field('announceToAgent'),
       preventIdleSleep: this.form.field('preventIdleSleep'),
       trustForwardedProxy: this.form.field('trustForwardedProxy'),
@@ -446,6 +452,19 @@ export function TaskBoardSettingsCard(props: TaskBoardSettingsCardProps) {
             {...state.enabled}
             onEdit={(text) => { props.edit('enabled', text) }}
             onReset={() => { props.resetField('enabled') }}
+          />
+          <BooleanField
+            id="settings-task-board-tools"
+            label={t('settings.tools')}
+            hint={t('settings.toolsHintBrief')}
+            hintTitle={t('settings.toolsHint')}
+            inheritLabel={t('settings.inherit')}
+            onLabel={t('settings.on')}
+            offLabel={t('settings.off')}
+            {...fieldProps}
+            {...state.tools}
+            onEdit={(text) => { props.edit('tools', text) }}
+            onReset={() => { props.resetField('tools') }}
           />
           <BooleanField
             id="settings-task-board-announce"

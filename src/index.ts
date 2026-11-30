@@ -45,7 +45,7 @@ export const DEFAULT_PROXY_TOKEN_ENV = 'DSH_TASK_BOARD_PROXY_TOKEN'
 export const inject = ['systemPrompt', 'typertGateway', 'workspaceRegistry', 'webServer', 'agents', 'commands']
 
 /** Model-facing announcement: plugin presence, capabilities, and limits. */
-export const TASK_BOARD_GUIDANCE = '本机已安装 dsh-task-board 插件（DSH Web GUI 的任务看板）：侧边栏「任务看板」入口；在 dsh-web 插件全家桶仓库（packages/dsh-task-board）统一维护，经聚合包 web-ui-all 一键安装。能力：多列看板管理任务；Host 权威账本；关闭浏览器后仍由 Host 执行和结算；任务可钉住工作区、agent 预设和权限；任务可建子任务（深度上限可配 1..3，默认 1 层，子任务不能再带子任务），执行父任务会并发执行其子任务树，子任务可单独覆盖权限与模型；另注册 task_board_* agent 工具（list/get/create/update/set_parent/run/manage/schedule），任何会话都可直接读写看板、子任务与定时计划，但运行任务会真实执行并消耗额度，高于会话默认权限的绑定仍必须由用户在 GUI 人工确认（工具刻意不提供确认能力）；支持 Host 本地时区的 5 段 cron，错过的触发点不补跑；可选且默认关闭的空闲系统睡眠保护允许屏幕熄灭，但不承诺拦截合盖、手动睡眠、休眠、关机或唤醒已睡眠机器。执行消耗 API 额度。用户提到「任务看板 / 看板 / 定时任务」时即指本插件，请据此协作。若你同时用 todo_write 维护会话顶部的可见计划列表，最终回复前必须再次调用 todo_write 收尾：没有剩余工作时不要保留 in_progress，已完成的最后一步要标为 completed。'
+export const TASK_BOARD_GUIDANCE = '本机已安装 dsh-task-board 插件（DSH Web GUI 的任务看板）：侧边栏「任务看板」入口；在 dsh-web 插件全家桶仓库（packages/dsh-task-board）统一维护，经聚合包 web-ui-all 一键安装。能力：多列看板管理任务；Host 权威账本；关闭浏览器后仍由 Host 执行和结算；任务可钉住工作区、agent 预设和权限；任务可建子任务（深度上限可配 1..3，默认 1 层，子任务不能再带子任务），执行父任务会并发执行其子任务树，子任务可单独覆盖权限与模型；task_board_* agent 工具（list/get/create/update/set_parent/run/manage/schedule）默认关闭，须在设置 UI 中单独开启；开启后任何会话都可直接读写看板、子任务与定时计划，但运行任务会真实执行并消耗额度，高于会话默认权限的绑定仍必须由用户在 GUI 人工确认（工具刻意不提供确认能力）；支持 Host 本地时区的 5 段 cron，错过的触发点不补跑；可选且默认关闭的空闲系统睡眠保护允许屏幕熄灭，但不承诺拦截合盖、手动睡眠、休眠、关机或唤醒已睡眠机器。执行消耗 API 额度。用户提到「任务看板 / 看板 / 定时任务」时即指本插件，请据此协作。若你同时用 todo_write 维护会话顶部的可见计划列表，最终回复前必须再次调用 todo_write 收尾：没有剩余工作时不要保留 in_progress，已完成的最后一步要标为 completed。'
 
 /**
  * Plugin config, validated by the same-named schemastery schema.
@@ -67,6 +67,12 @@ export interface Config {
   announceToAgent?: Volatile<boolean>
   /** Master switch for the plugin (browser half + host announcement). */
   enabled?: Volatile<boolean>
+  /**
+   * Register the `task_board_*` agent tools (default OFF). Independent of the
+   * master switch: a board can stay usable in the browser while no session can
+   * reach it through tools. Volatile, so an edit takes effect without remount.
+   */
+  tools?: Volatile<boolean>
   /** Prevent idle system sleep while sessions run or schedules are armed. */
   preventIdleSleep?: Volatile<boolean>
   /**
@@ -177,6 +183,8 @@ export interface ConfigInput {
   announceToAgent?: boolean
   /** Master switch for the plugin. */
   enabled?: boolean
+  /** Register the task_board_* agent tools; default off. */
+  tools?: boolean
   /** Prevent idle system sleep while sessions run or schedules are armed. */
   preventIdleSleep?: boolean
   /** Canonical reverse-proxy Host authorities. */
@@ -208,6 +216,7 @@ export interface ConfigInput {
 export const Config: z<ConfigInput, Config> = z.object({
   announceToAgent: z.boolean().default(false).volatile(),
   enabled: z.boolean().default(true).volatile(),
+  tools: z.boolean().default(false).volatile(),
   preventIdleSleep: z.boolean().default(false).volatile(),
   trustedProxyHosts: z.array(z.string()).default([]),
   proxyTokenEnv: z.string().min(1).default(DEFAULT_PROXY_TOKEN_ENV),
@@ -539,6 +548,8 @@ export const apply = mountOnce('@linxin666/dsh-client-ui-task-board', applyImpl)
 function applyImpl(ctx: Context, config?: Config): void {
   /** Current master switch (the browser half reads the same field from its own form). */
   const enabled = (): boolean => readConfigField(config?.enabled, true)
+  /** Current agent-tools switch (default off). */
+  const tools = (): boolean => readConfigField(config?.tools, false)
   /** Current announcement flag. */
   const announceToAgent = (): boolean => readConfigField(config?.announceToAgent, DEFAULT_ANNOUNCE)
   /** Current idle-sleep protection flag. */
@@ -666,12 +677,14 @@ function applyImpl(ctx: Context, config?: Config): void {
   }
 
   // Agent tools: the same Host ledger the browser drives, so any session can
-  // list, create, link, run and settle board work. Registration follows the
-  // master switch (a disabled board answers no tool call), and the mount
-  // effect below owns the disposers. Provider tools register through the
-  // extension registry, which follows the same gate and rebinds when the tool
-  // registry appears late.
+  // list, create, link, run and settle board work. Registration requires BOTH
+  // the master switch and the dedicated `tools` switch (default off), so a
+  // board can stay usable in the browser while no session can reach it through
+  // tools. The mount effect below owns the disposers. Provider tools register
+  // through the extension registry, which follows the same gate and rebinds
+  // when the tool registry appears late.
   let disposeTools: (() => void) | undefined
+  const toolsActive = (): boolean => enabled() && tools()
   const setToolsEnabled = (active: boolean): void => {
     if (!active) {
       // Releasing is the whole job on the way down. Rebinding the extension
@@ -691,14 +704,14 @@ function applyImpl(ctx: Context, config?: Config): void {
       for (const dispose of disposers.splice(0)) dispose()
     }
   }
-  setToolsEnabled(enabled())
+  setToolsEnabled(toolsActive())
   // A registry that activates after this row (or a row activated before it) is
   // followed through scoped injection where the runtime serves one; capture-only
   // contexts without it register through the direct resolution above.
   const scopedInject = (ctx as { inject?: (names: readonly string[], callback: (scoped: Context) => unknown) => unknown }).inject
   if (typeof scopedInject === 'function') {
     scopedInject.call(ctx, ['tools'], () => {
-      setToolsEnabled(enabled())
+      setToolsEnabled(toolsActive())
       // The extension registry follows the same rebinding: a registry that
       // appears (or is replaced) after a provider started adopts its tools.
       host.extensions.setToolRegistry(() => resolveToolRegistry(ctx))
@@ -744,7 +757,7 @@ function applyImpl(ctx: Context, config?: Config): void {
   }, 'task-board: host ledger, scheduler, and routes')
 
   let disposeSection: (() => void) | undefined
-  let applied: { enabled: boolean; announceToAgent: boolean; preventIdleSleep: boolean; maxSubtaskDepth: number; sessionPollSeconds: number } | undefined
+  let applied: { enabled: boolean; tools: boolean; announceToAgent: boolean; preventIdleSleep: boolean; maxSubtaskDepth: number; sessionPollSeconds: number } | undefined
 
   // Apply the current values to the host service and the announcement. A
   // commit that changes nothing visible is a no-op, so following a coarse
@@ -754,18 +767,19 @@ function applyImpl(ctx: Context, config?: Config): void {
   const sync = (): void => {
     const next = {
       enabled: enabled(),
+      tools: tools(),
       announceToAgent: announceToAgent(),
       preventIdleSleep: preventIdleSleep(),
       maxSubtaskDepth: maxSubtaskDepth(),
       sessionPollSeconds: sessionPollSeconds(),
     }
-    if (applied !== undefined && applied.enabled === next.enabled && applied.announceToAgent === next.announceToAgent && applied.preventIdleSleep === next.preventIdleSleep && applied.maxSubtaskDepth === next.maxSubtaskDepth && applied.sessionPollSeconds === next.sessionPollSeconds) {
+    if (applied !== undefined && applied.enabled === next.enabled && applied.tools === next.tools && applied.announceToAgent === next.announceToAgent && applied.preventIdleSleep === next.preventIdleSleep && applied.maxSubtaskDepth === next.maxSubtaskDepth && applied.sessionPollSeconds === next.sessionPollSeconds) {
       return
     }
     applied = next
     host.ledger.setMaxSubtaskDepth(next.maxSubtaskDepth)
     host.setConfiguration(next.enabled, next.preventIdleSleep, next.sessionPollSeconds)
-    setToolsEnabled(next.enabled)
+    setToolsEnabled(next.enabled && next.tools)
     if (disposeSection !== undefined) {
       disposeSection()
       disposeSection = undefined
